@@ -1,13 +1,10 @@
 import { useRef, useEffect, useState } from "react";
-import {
-  motion,
-  useScroll,
-  useTransform,
-  useSpring,
-  useMotionTemplate,
-  useReducedMotion,
-} from "framer-motion";
+import { gsap } from "gsap";
+import { ScrollTrigger } from "gsap/ScrollTrigger";
 import Marquee from "@/components/ui/Marquee";
+import { SCROLL_CONFIG } from "@/config/scroll";
+
+gsap.registerPlugin(ScrollTrigger);
 
 // ═══════════════════════════════════════════════════════════════
 // SERVICE DATA
@@ -55,38 +52,29 @@ const SERVICES = [
 type ServiceItem = (typeof SERVICES)[number];
 
 // ═══════════════════════════════════════════════════════════════
-// CARD — hover border thickens + darkens
+// CARD — pure CSS hover (0 React re-renders)
 // ═══════════════════════════════════════════════════════════════
 
 interface ServiceCardProps {
   service: ServiceItem;
   theme?: "lime" | "black";
   style?: React.CSSProperties;
+  isInView?: boolean;
 }
 
-function ServiceCard({ service, theme = "lime", style = {} }: ServiceCardProps) {
-  const [hovered, setHovered] = useState(false);
+function ServiceCard({
+  service,
+  theme = "lime",
+  style = {},
+  isInView = true,
+}: ServiceCardProps) {
   const isBlack = theme === "black";
   const primaryColor = isBlack ? "#D2FF00" : "#111112";
   const mutedColor = isBlack ? "rgba(210,255,0,0.8)" : "rgba(17,17,17,0.75)";
 
-  // Border colors
-  const defaultBorder = isBlack
-    ? "rgba(210,255,0,0.18)"
-    : "rgba(17,17,17,0.14)";
-  const hoverBorder = isBlack
-    ? "rgba(210,255,0,0.75)"
-    : "rgba(17,17,17,0.6)";
-
-  // Inset shadow simulates a thicker inner border without any layout shift
-  const hoverInsetShadow = isBlack
-    ? "inset 0 0 0 1px rgba(210,255,0,0.75)"
-    : "inset 0 0 0 1px rgba(17,17,17,0.6)";
-
   return (
     <article
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
+      className={`service-card ${isBlack ? "service-card-black" : "service-card-lime"}`}
       style={{
         position: "relative",
         padding: "clamp(1.25rem, 2vw, 2rem) clamp(1.25rem, 1.8vw, 2rem)",
@@ -94,14 +82,9 @@ function ServiceCard({ service, theme = "lime", style = {} }: ServiceCardProps) 
         flexDirection: "column",
         justifyContent: "space-between",
         overflow: "hidden",
-        backgroundColor: isBlack ? "#0A0A0C" : "#D2FF00",
-        border: `1px solid ${hovered ? hoverBorder : defaultBorder}`,
-        boxShadow: hovered ? hoverInsetShadow : "none",
         boxSizing: "border-box",
         minHeight: 0,
         height: "100%",
-        transition:
-          "border-color 0.4s cubic-bezier(0.22,1,0.36,1), box-shadow 0.4s cubic-bezier(0.22,1,0.36,1)",
         cursor: "pointer",
         ...style,
       }}
@@ -128,13 +111,13 @@ function ServiceCard({ service, theme = "lime", style = {} }: ServiceCardProps) 
           [{service.id}]
         </span>
         <span
+          className="service-plus-icon"
           style={{
             fontFamily: '"Anton", sans-serif',
             fontSize: "20px",
             lineHeight: 1,
             color: primaryColor,
             transition: "transform 0.4s cubic-bezier(0.22,1,0.36,1)",
-            transform: hovered ? "rotate(90deg)" : "rotate(0deg)",
             display: "inline-block",
           }}
         >
@@ -185,12 +168,16 @@ function ServiceCard({ service, theme = "lime", style = {} }: ServiceCardProps) 
           <img
             src={service.image}
             alt={service.title}
+            width={320}
+            height={320}
+            loading="lazy"
+            decoding="async"
             style={{
               width: "100%",
               maxWidth: "clamp(180px, 18vw, 320px)",
               height: "auto",
               objectFit: "contain",
-              animation: "float 5s ease-in-out infinite",
+              animation: isInView ? "float 5s ease-in-out infinite" : "none",
             }}
           />
         </div>
@@ -238,19 +225,20 @@ function ServiceCard({ service, theme = "lime", style = {} }: ServiceCardProps) 
         >
           <span>EXPLORE SERVICE</span>
           <span
+            className="service-cta-line"
             style={{
               display: "inline-block",
-              width: hovered ? "38px" : "28px",
+              width: "28px",
               height: "1px",
               background: primaryColor,
               transition: "width 0.4s cubic-bezier(0.22,1,0.36,1)",
             }}
           />
           <span
+            className="service-cta-arrow"
             style={{
               display: "inline-block",
               transition: "transform 0.4s cubic-bezier(0.22,1,0.36,1)",
-              transform: hovered ? "translateX(4px)" : "translateX(0)",
             }}
           >
             →
@@ -260,10 +248,6 @@ function ServiceCard({ service, theme = "lime", style = {} }: ServiceCardProps) 
     </article>
   );
 }
-
-// ═══════════════════════════════════════════════════════════════
-// CARD WRAPPER
-// ═══════════════════════════════════════════════════════════════
 
 function CardWrapper({
   children,
@@ -287,13 +271,17 @@ function CardWrapper({
 }
 
 // ═══════════════════════════════════════════════════════════════
-// MAIN SECTION
+// MAIN SECTION — GSAP SCROLLTRIGGER ENGINE
 // ═══════════════════════════════════════════════════════════════
 
 export default function Services() {
   const sectionRef = useRef<HTMLElement>(null);
-  const prefersReduced = useReducedMotion();
+  const drawerRef = useRef<HTMLDivElement>(null);
+  const cardsInnerRef = useRef<HTMLDivElement>(null);
+  const marqueeOverlayRef = useRef<HTMLDivElement>(null);
+
   const [isMobile, setIsMobile] = useState(false);
+  const [isInView, setIsInView] = useState(true);
 
   useEffect(() => {
     const check = () =>
@@ -303,34 +291,61 @@ export default function Services() {
     return () => window.removeEventListener("resize", check);
   }, []);
 
-  const { scrollYProgress } = useScroll({
-    target: sectionRef,
-    offset: ["start start", "end end"],
-  });
+  useEffect(() => {
+    const el = sectionRef.current;
+    const drawer = drawerRef.current;
+    const cardsInner = cardsInnerRef.current;
+    const marqueeOverlay = marqueeOverlayRef.current;
 
-  const smooth = useSpring(scrollYProgress, {
-    stiffness: 100,
-    damping: 30,
-    mass: 0.6,
-  });
+    if (!el || isMobile || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      return;
+    }
 
-  const drawerY = useTransform(smooth, [0.1, 0.7], ["92%", "0%"]);
-  const marqueeBottom = useTransform(smooth, [0.4, 0.8], [100, 0]);
-  const marqueeClip = useMotionTemplate`inset(0% 33.333% ${marqueeBottom}% 33.333%)`;
-  const cardsOpacity = useTransform(smooth, [0.25, 0.6], [0.3, 1]);
-  const cardsY = useTransform(smooth, [0.25, 0.6], [16, 0]);
+    const ctx = gsap.context(() => {
+      const tl = gsap.timeline({
+        scrollTrigger: {
+          trigger: el,
+          start: "top top",
+          end: "bottom bottom",
+          scrub: SCROLL_CONFIG.services.scrub,
+          fastScrollEnd: true,
+          onToggle: (self) => setIsInView(self.isActive),
+        },
+      });
 
-  const disableAnim = prefersReduced || isMobile;
+      // Drawer lifts from 92% to 0% between progress 0.10 and 0.70
+      if (drawer) {
+        tl.fromTo(
+          drawer,
+          { yPercent: 92 },
+          { yPercent: 0, duration: 0.6, ease: "none" },
+          0.1
+        );
+      }
 
-  const drawerStyle = disableAnim
-    ? { transform: "translateY(0%)" }
-    : { y: drawerY };
+      // Cards inner fade + translate between 0.25 and 0.60
+      if (cardsInner) {
+        tl.fromTo(
+          cardsInner,
+          { opacity: 0.3, y: 16 },
+          { opacity: 1, y: 0, duration: 0.35, ease: "none" },
+          0.25
+        );
+      }
 
-  const marqueeStyle = disableAnim
-    ? { clipPath: "inset(0% 33.333% 0% 33.333%)" }
-    : { clipPath: marqueeClip };
+      // Marquee clip-path reveals between 0.40 and 0.80
+      if (marqueeOverlay) {
+        tl.fromTo(
+          marqueeOverlay,
+          { clipPath: "inset(0% 33.333% 100% 33.333%)" },
+          { clipPath: "inset(0% 33.333% 0% 33.333%)", duration: 0.4, ease: "none" },
+          0.4
+        );
+      }
+    }, el);
 
-  const cardsStyle = disableAnim ? {} : { opacity: cardsOpacity, y: cardsY };
+    return () => ctx.revert();
+  }, [isMobile]);
 
   return (
     <section
@@ -341,9 +356,40 @@ export default function Services() {
         position: "relative",
         background: "#D2FF00",
         width: "100%",
-        height: isMobile ? "auto" : "150vh",
+        height: isMobile ? "auto" : `${SCROLL_CONFIG.services.vh}vh`,
       }}
     >
+      <style>{`
+        .service-card {
+          transition: border-color 0.4s cubic-bezier(0.22,1,0.36,1), box-shadow 0.4s cubic-bezier(0.22,1,0.36,1);
+        }
+        .service-card-black {
+          background-color: #0A0A0C;
+          border: 1px solid rgba(210,255,0,0.18);
+        }
+        .service-card-black:hover {
+          border-color: rgba(210,255,0,0.75);
+          box-shadow: inset 0 0 0 1px rgba(210,255,0,0.75);
+        }
+        .service-card-lime {
+          background-color: #D2FF00;
+          border: 1px solid rgba(17,17,17,0.14);
+        }
+        .service-card-lime:hover {
+          border-color: rgba(17,17,17,0.6);
+          box-shadow: inset 0 0 0 1px rgba(17,17,17,0.6);
+        }
+        .service-card:hover .service-plus-icon {
+          transform: rotate(90deg);
+        }
+        .service-card:hover .service-cta-line {
+          width: 38px !important;
+        }
+        .service-card:hover .service-cta-arrow {
+          transform: translateX(4px);
+        }
+      `}</style>
+
       <div
         style={{
           position: isMobile ? "relative" : "sticky",
@@ -373,9 +419,10 @@ export default function Services() {
             zIndex: 30,
           }}
         >
-          <Marquee color="#6B7FBF" />
+          <Marquee color="#6B7FBF" isPaused={!isInView} />
 
-          <motion.div
+          <div
+            ref={marqueeOverlayRef}
             style={{
               position: "absolute",
               inset: 0,
@@ -383,11 +430,13 @@ export default function Services() {
               willChange: "clip-path",
               zIndex: 25,
               pointerEvents: "none",
-              ...marqueeStyle,
+              clipPath: isMobile
+                ? "inset(0% 33.333% 0% 33.333%)"
+                : "inset(0% 33.333% 100% 33.333%)",
             }}
           >
-            <Marquee color="#D2FF00" />
-          </motion.div>
+            <Marquee color="#D2FF00" isPaused={!isInView} />
+          </div>
         </div>
 
         {/* ── GRID ── */}
@@ -408,6 +457,7 @@ export default function Services() {
                     service.id === "02" || service.id === "05" ? "black" : "lime"
                   }
                   style={{ flex: 1 }}
+                  isInView={isInView}
                 />
               </CardWrapper>
             ))}
@@ -439,6 +489,7 @@ export default function Services() {
                   service={SERVICES[0]}
                   theme="lime"
                   style={{ flex: 1 }}
+                  isInView={isInView}
                 />
               </CardWrapper>
               <CardWrapper style={{ flex: 1, minHeight: 0 }}>
@@ -446,18 +497,20 @@ export default function Services() {
                   service={SERVICES[3]}
                   theme="lime"
                   style={{ flex: 1 }}
+                  isInView={isInView}
                 />
               </CardWrapper>
             </div>
 
-            {/* Column 2 — [02] Website Dev, [05] Custom Software */}
+            {/* Column 2 — [02] Website Dev, [05] Custom Software (Animated Drawer) */}
             <div
               style={{
                 position: "relative",
                 minHeight: 0,
               }}
             >
-              <motion.div
+              <div
+                ref={drawerRef}
                 style={{
                   position: "absolute",
                   top: "-30px",
@@ -470,17 +523,19 @@ export default function Services() {
                   overflow: "hidden",
                   zIndex: 10,
                   willChange: "transform",
-                  ...drawerStyle,
+                  transform: "translateY(92%)",
                 }}
               >
-                <motion.div
+                <div
+                  ref={cardsInnerRef}
                   style={{
                     flex: 1,
                     display: "flex",
                     flexDirection: "column",
                     minHeight: 0,
                     paddingTop: "30px",
-                    ...cardsStyle,
+                    opacity: 0.3,
+                    transform: "translateY(16px)",
                   }}
                 >
                   <CardWrapper style={{ flex: 1, minHeight: 0 }}>
@@ -488,6 +543,7 @@ export default function Services() {
                       service={SERVICES[1]}
                       theme="black"
                       style={{ flex: 1 }}
+                      isInView={isInView}
                     />
                   </CardWrapper>
                   <CardWrapper style={{ flex: 1, minHeight: 0 }}>
@@ -495,10 +551,11 @@ export default function Services() {
                       service={SERVICES[4]}
                       theme="black"
                       style={{ flex: 1 }}
+                      isInView={isInView}
                     />
                   </CardWrapper>
-                </motion.div>
-              </motion.div>
+                </div>
+              </div>
             </div>
 
             {/* Column 3 — [03] AI Solutions, [06] Website Maintenance */}
@@ -514,6 +571,7 @@ export default function Services() {
                   service={SERVICES[2]}
                   theme="lime"
                   style={{ flex: 1 }}
+                  isInView={isInView}
                 />
               </CardWrapper>
               <CardWrapper style={{ flex: 1, minHeight: 0 }}>
@@ -521,6 +579,7 @@ export default function Services() {
                   service={SERVICES[5]}
                   theme="lime"
                   style={{ flex: 1 }}
+                  isInView={isInView}
                 />
               </CardWrapper>
             </div>

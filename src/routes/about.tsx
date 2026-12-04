@@ -1,9 +1,9 @@
 import { useEffect } from "react";
 import { createFileRoute } from "@tanstack/react-router";
-import { ScrollTrigger } from "gsap/ScrollTrigger";
 import Nav from "@/components/ui/Nav";
 import About from "@/components/sections/About";
 import TeamShowcase from "@/components/sections/TeamShowcase";
+import { scrollToTarget, refreshScroll } from "@/lib/scroll";
 
 /* ═══════════════════════════════════════════════════════════════
    /about  — the full ABOUT PAGE (not the home-page section)
@@ -30,9 +30,8 @@ export const Route = createFileRoute("/about")({
 function AboutPage() {
   useEffect(() => {
     // new route → start at the top, then let ScrollTrigger re-measure
-    window.scrollTo(0, 0);
-    const id = requestAnimationFrame(() => ScrollTrigger.refresh());
-    return () => cancelAnimationFrame(id);
+    scrollToTarget(0, { immediate: true });
+    refreshScroll();
   }, []);
 
   return (

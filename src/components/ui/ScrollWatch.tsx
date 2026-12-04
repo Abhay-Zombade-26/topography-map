@@ -21,6 +21,7 @@ export interface ScrollWatchProps {
   labelOpacity?: MotionValue<number>;
   loadProgress?: number;
   isLoaded?: boolean;
+  isInView?: boolean;
 }
 
 const TICKS = Array.from({ length: 12 }, (_, i) => i);
@@ -40,10 +41,12 @@ export default function ScrollWatch({
   labelOpacity,
   loadProgress = 100,
   isLoaded = true,
+  isInView = true,
 }: ScrollWatchProps) {
-  /* ---------- SECOND HAND — real-time continuous sweep ---------- */
+  /* ---------- SECOND HAND — real-time continuous sweep (paused off-screen) ---------- */
   const secondRotation = useMotionValue(0);
   useAnimationFrame(() => {
+    if (!isInView) return;
     const now = new Date();
     const s = now.getSeconds() + now.getMilliseconds() / 1000;
     secondRotation.set(s * 6);

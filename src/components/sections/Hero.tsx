@@ -1,13 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import {
-  motion,
-  useReducedMotion,
-  useScroll,
-  useTransform,
-  useSpring,
-} from "framer-motion";
+import { motion, useReducedMotion, useMotionValue } from "framer-motion";
+import { gsap } from "gsap";
+import { ScrollTrigger } from "gsap/ScrollTrigger";
 import Nav from "@/components/ui/Nav";
 import ScrollWatch from "@/components/ui/ScrollWatch";
+import { SCROLL_CONFIG } from "@/config/scroll";
+
+gsap.registerPlugin(ScrollTrigger);
 
 const EASE: [number, number, number, number] = [0.16, 1, 0.3, 1];
 const BOUNCE_EASE: [number, number, number, number] = [0.34, 1.56, 0.64, 1];
@@ -63,71 +62,114 @@ export default function Hero() {
   }, [reduceMotion]);
 
   // ═══════════════════════════════════════════════════════
-  // SCROLL-TRIGGERED MECHANICS (PINNED CONTAINER, SCRUB: 1)
+  // UNIFIED GSAP SCROLLTRIGGER MECHANICS (SCRUB: 0.55)
   // ═══════════════════════════════════════════════════════
-  const { scrollYProgress } = useScroll({
-    target: sectionRef,
-    offset: ["start start", "end end"],
-  });
+  const minuteHandRotation = useMotionValue(0);
+  const orbitDotX = useMotionValue(84.87);
+  const orbitDotY = useMotionValue(-49);
+  const orbitDotYExit = useMotionValue(0);
+  const orbitDotOpacity = useMotionValue(1);
+  const labelOpacity = useMotionValue(1);
+  const [isInView, setIsInView] = useState(true);
 
-  const smooth = useSpring(scrollYProgress, {
-    stiffness: 100,
-    damping: 30,
-    mass: 0.6,
-  });
+  useEffect(() => {
+    const el = sectionRef.current;
+    if (!el || reduceMotion) return;
 
-  const ORBIT_RADIUS = 98; // radius of watch rim in px
+    const ORBIT_RADIUS = 98;
+    const progressState = {
+      handRot: 0,
+      orbitDeg: 60,
+      dotYExit: 0,
+      dotOpacity: 1,
+      labelAlpha: 1,
+    };
 
-  // ── Step 1 & 2: Minute Hand Rotation ───────────────────
-  // 0.00 → 0.25: Starts at 12 o'clock (0°) and rotates clockwise to 2 o'clock (60°)
-  // 0.25 → 0.70: Connects with dot and rotates together from 2 o'clock (60°) down to 6 o'clock (180°)
-  // 0.70 → 1.00: Remains at 6 o'clock (180°)
-  const minuteHandRotation = useTransform(
-    smooth,
-    [0, 0.25, 0.7, 1.0],
-    [0, 60, 180, 180]
-  );
+    const ctx = gsap.context(() => {
+      const tl = gsap.timeline({
+        scrollTrigger: {
+          trigger: el,
+          start: "top top",
+          end: "bottom bottom",
+          scrub: SCROLL_CONFIG.hero.scrub,
+          fastScrollEnd: true,
+          onToggle: (self) => setIsInView(self.isActive),
+        },
+      });
 
-  // ── Step 1 & 2: Orbit Angle for Circular Math ─────────
-  // 0.00 → 0.25: Lime dot stays stationary at 2 o'clock (60°)
-  // 0.25 → 0.70: Orbits rim from 2 o'clock (60°) down to 6 o'clock (180°)
-  // 0.70 → 1.00: Stays at 6 o'clock (180°)
-  const orbitAngle = useTransform(
-    smooth,
-    [0, 0.25, 0.7, 1.0],
-    [60, 60, 180, 180]
-  );
+      // 0.00 → 0.25: Minute hand 0° → 60°, label fades out 0.00 → 0.08
+      tl.to(
+        progressState,
+        {
+          handRot: 60,
+          labelAlpha: 0,
+          duration: 0.25,
+          ease: "none",
+          onUpdate: () => {
+            minuteHandRotation.set(progressState.handRot);
+            labelOpacity.set(progressState.labelAlpha);
+          },
+        },
+        0
+      );
 
-  // ── Circular Math ──────────────────────────────────────
-  // 2 o'clock (60°): angle = -30° → X = cos(-30°) * 98 = +84.87px, Y = sin(-30°) * 98 = -49px
-  // 6 o'clock (180°): angle = 90° → X = cos(90°) * 98 = 0px, Y = sin(90°) * 98 = +98px
-  const orbitDotX = useTransform(orbitAngle, (deg) => {
-    const rad = ((deg - 90) * Math.PI) / 180;
-    return Math.cos(rad) * ORBIT_RADIUS;
-  });
+      // 0.25 → 0.70: Minute hand + lime dot orbit together 60° → 180°
+      tl.to(
+        progressState,
+        {
+          handRot: 180,
+          orbitDeg: 180,
+          duration: 0.45,
+          ease: "none",
+          onUpdate: () => {
+            minuteHandRotation.set(progressState.handRot);
+            const rad = ((progressState.orbitDeg - 90) * Math.PI) / 180;
+            orbitDotX.set(Math.cos(rad) * ORBIT_RADIUS);
+            orbitDotY.set(Math.sin(rad) * ORBIT_RADIUS);
+          },
+        },
+        0.25
+      );
 
-  const orbitDotY = useTransform(orbitAngle, (deg) => {
-    const rad = ((deg - 90) * Math.PI) / 180;
-    return Math.sin(rad) * ORBIT_RADIUS;
-  });
+      // 0.70 → 0.72: Dot fades for seamless handoff to HeroToAbout donut SVG
+      tl.to(
+        progressState,
+        {
+          dotOpacity: 0,
+          duration: 0.02,
+          ease: "none",
+          onUpdate: () => {
+            orbitDotOpacity.set(progressState.dotOpacity);
+          },
+        },
+        0.7
+      );
 
-  // ── Step 3: Straight Downward Exit ─────────────────────
-  // 0.70 → 0.95: Moves straight down off the watch face via vertical offset
-  const orbitDotYExit = useTransform(
-    smooth,
-    [0, 0.7, 0.95, 1.0],
-    [0, 0, 240, 240]
-  );
+      // 0.70 → 0.95: Straight downward exit offset
+      tl.to(
+        progressState,
+        {
+          dotYExit: 240,
+          duration: 0.25,
+          ease: "none",
+          onUpdate: () => {
+            orbitDotYExit.set(progressState.dotYExit);
+          },
+        },
+        0.7
+      );
+    }, el);
 
-  // Additional transforms
-  const dialRotation = useTransform(smooth, [0, 1.0], [0, 0]); // Stationary watch dial
-  const dialScale = useTransform(smooth, [0, 0.6], [1, 1]);
-  const orbitDotScale = useTransform(smooth, [0, 1.0], [1, 1]);
-  const orbitDotOpacity = useTransform(smooth, [0, 0.7, 0.72], [1, 1, 0]);
-  const labelOpacity = useTransform(smooth, [0, 0.08], [1, 0]);
+    return () => ctx.revert();
+  }, [reduceMotion, minuteHandRotation, orbitDotX, orbitDotY, orbitDotYExit, orbitDotOpacity, labelOpacity]);
 
   return (
-    <section ref={sectionRef} className="relative" style={{ height: "300vh" }} data-nav-theme="cream">
+    <section
+      ref={sectionRef}
+      className="relative"
+      style={{ height: `${SCROLL_CONFIG.hero.vh}vh` }}
+      data-nav-theme="cream"
+    >
       {/* Fixed Navbar */}
       <Nav isVisible={heroRevealed} />
 
@@ -382,13 +424,11 @@ export default function Hero() {
             orbitDotX={orbitDotX}
             orbitDotY={orbitDotY}
             orbitDotYExit={orbitDotYExit}
-            scale={dialScale}
-            dialRotation={dialRotation}
-            orbitDotScale={orbitDotScale}
             orbitDotOpacity={orbitDotOpacity}
             labelOpacity={labelOpacity}
             loadProgress={loadProgress}
             isLoaded={isLoaded}
+            isInView={isInView}
           />
         </motion.div>
       </div>

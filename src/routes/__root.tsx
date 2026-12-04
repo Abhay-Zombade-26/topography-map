@@ -11,6 +11,9 @@ import { useEffect, type ReactNode } from "react";
 
 import appCss from "../styles.css?url";
 import { reportLovableError } from "../lib/lovable-error-reporting";
+import { initScroll, destroyScroll } from "../lib/scroll";
+import { initScrollDevChecker } from "../lib/scroll-dev-checker";
+import ScrollProgressRail from "@/components/ui/ScrollProgressRail";
 
 function NotFoundComponent() {
   return (
@@ -123,8 +126,17 @@ function RootShell({ children }: { children: ReactNode }) {
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
 
+  useEffect(() => {
+    initScroll();
+    initScrollDevChecker();
+    return () => {
+      destroyScroll();
+    };
+  }, []);
+
   return (
     <QueryClientProvider client={queryClient}>
+      <ScrollProgressRail />
       {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
       <Outlet />
     </QueryClientProvider>

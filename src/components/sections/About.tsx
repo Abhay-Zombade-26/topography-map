@@ -1,8 +1,9 @@
-import { useRef, useEffect, useCallback, useState } from "react";
+import { useRef, useEffect, useCallback } from "react";
 import { motion } from "framer-motion";
+import { gsap } from "gsap";
 
 /* ═══════════════════════════════════════════════════════════════
-   BUTTERMAX-STYLE LIQUID PAINT REVEAL + MAGNETIC TYPOGRAPHY
+   OPTIMIZED LIQUID PAINT REVEAL + MAGNETIC TYPOGRAPHY
    ═══════════════════════════════════════════════════════════════ */
 
 interface BrushPoint {
@@ -13,56 +14,105 @@ interface BrushPoint {
   seed: number;
 }
 
-/* ═══════════════════════════════════════════════════════════════
-   BRUSH MASK HOOK — smaller footprint, quadratic strokes, fast decay
-   ═══════════════════════════════════════════════════════════════ */
+const SCALE = 0.45; // 0.45x downsampled mask canvas for lightweight execution
+
 function useBrushMask(
   containerRef: React.RefObject<HTMLElement | null>,
   invertedLayerRef: React.RefObject<HTMLDivElement | null>
 ) {
   const maskCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const blurCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const stampCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const pointsRef = useRef<BrushPoint[]>([]);
   const lastMouseRef = useRef<{ x: number; y: number; time: number } | null>(null);
   const animFrameRef = useRef<number | null>(null);
   const isRunningRef = useRef<boolean>(false);
+  const isIntersectingRef = useRef<boolean>(false);
   const sizeRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
+  const lastUrlRef = useRef<string | null>(null);
+  const lastRenderTimeRef = useRef<number>(0);
 
   const syncSize = useCallback(() => {
     const canvas = maskCanvasRef.current;
-    const blurCanvas = blurCanvasRef.current;
     const container = containerRef.current;
-    if (!canvas || !blurCanvas || !container) return;
+    if (!canvas || !container) return;
 
     const rect = container.getBoundingClientRect();
-    const w = Math.max(10, Math.round(rect.width));
-    const h = Math.max(10, Math.round(rect.height));
+    const w = Math.max(10, Math.round(rect.width * SCALE));
+    const h = Math.max(10, Math.round(rect.height * SCALE));
 
     canvas.width = w;
     canvas.height = h;
-    blurCanvas.width = w;
-    blurCanvas.height = h;
     sizeRef.current = { w, h };
   }, [containerRef]);
 
   useEffect(() => {
-    const canvas = document.createElement("canvas");
-    const blurCanvas = document.createElement("canvas");
-    maskCanvasRef.current = canvas;
-    blurCanvasRef.current = blurCanvas;
-    syncSize();
+    // Only run on fine-pointer devices without reduced-motion preference
+    if (
+      typeof window === "undefined" ||
+      window.matchMedia("(pointer: coarse)").matches ||
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
+      return;
+    }
 
     const container = containerRef.current;
-    if (!container) return;
+    const invertedLayer = invertedLayerRef.current;
+    if (!container || !invertedLayer) return;
 
+    const canvas = document.createElement("canvas");
+    maskCanvasRef.current = canvas;
+
+    // Pre-render soft circular stamp sprite once offscreen
+    const stamp = document.createElement("canvas");
+    stamp.width = 100;
+    stamp.height = 100;
+    const sctx = stamp.getContext("2d");
+    if (sctx) {
+      const g = sctx.createRadialGradient(50, 50, 0, 50, 50, 50);
+      g.addColorStop(0, "rgba(255, 255, 255, 1)");
+      g.addColorStop(0.45, "rgba(255, 255, 255, 0.9)");
+      g.addColorStop(0.8, "rgba(255, 255, 255, 0.35)");
+      g.addColorStop(1, "rgba(255, 255, 255, 0)");
+      sctx.fillStyle = g;
+      sctx.beginPath();
+      sctx.arc(50, 50, 50, 0, Math.PI * 2);
+      sctx.fill();
+    }
+    stampCanvasRef.current = stamp;
+
+    syncSize();
     window.addEventListener("resize", syncSize);
 
-    const render = () => {
+    // Gate execution with IntersectionObserver: sleep completely when off-screen
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        isIntersectingRef.current = entry.isIntersecting;
+        if (!entry.isIntersecting && isRunningRef.current) {
+          if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
+          isRunningRef.current = false;
+        }
+      },
+      { threshold: 0.05 }
+    );
+    observer.observe(container);
+
+    const render = (now: number) => {
+      if (!isIntersectingRef.current) {
+        isRunningRef.current = false;
+        return;
+      }
+
+      // Throttle mask canvas updates to ~30 fps
+      if (now - lastRenderTimeRef.current < 30) {
+        animFrameRef.current = requestAnimationFrame(render);
+        return;
+      }
+      lastRenderTimeRef.current = now;
+
       const ctx = canvas.getContext("2d");
-      const invertedLayer = invertedLayerRef.current;
       const { w, h } = sizeRef.current;
 
-      if (!ctx || !invertedLayer || w === 0 || h === 0) {
+      if (!ctx || w === 0 || h === 0) {
         isRunningRef.current = false;
         return;
       }
@@ -76,28 +126,23 @@ function useBrushMask(
         ctx.fillStyle = "#ffffff";
         ctx.strokeStyle = "#ffffff";
 
-        /* ── PASS 1: Quadratic curved stroke path for smooth liquid ribbon ── */
+        /* ── PASS 1: Curved connected path for ribbon ── */
         if (points.length >= 3) {
           ctx.lineCap = "round";
           ctx.lineJoin = "round";
-          ctx.globalAlpha = 0.85;
 
-          // Walk through points, drawing quadratic curves using midpoints
           for (let i = 1; i < points.length - 1; i++) {
             const p0 = points[i];
             const p1 = points[i + 1];
-            if (!p0 || !p1) continue;
-            if (p0.alpha <= 0.02 || p1.alpha <= 0.02) continue;
+            if (!p0 || !p1 || p0.alpha <= 0.02 || p1.alpha <= 0.02) continue;
 
             const midX = (p0.x + p1.x) / 2;
             const midY = (p0.y + p1.y) / 2;
-
-            // Average radius & alpha across segment
             const avgRadius = (p0.radius + p1.radius) / 2;
             const avgAlpha = (p0.alpha + p1.alpha) / 2;
 
             ctx.globalAlpha = avgAlpha * 0.9;
-            ctx.lineWidth = avgRadius * 1.4;
+            ctx.lineWidth = avgRadius * 1.3;
 
             ctx.beginPath();
             const prev = points[i - 1];
@@ -110,109 +155,86 @@ function useBrushMask(
           }
         }
 
-        /* ── PASS 2: Individual blobs for organic core ── */
+        /* ── PASS 2: Pre-rendered soft stamps for organic edge ── */
+        const stampImg = stampCanvasRef.current;
         for (let i = 0; i < points.length; i++) {
           const p = points[i];
-          if (!p) continue;
-          if (p.alpha <= 0.02) continue;
-          if (p.radius <= 1) continue;
+          if (!p || p.alpha <= 0.02 || p.radius <= 1) continue;
 
           hasVisible = true;
           ctx.globalAlpha = p.alpha;
 
-          ctx.beginPath();
-          ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
-          ctx.fill();
-
-          // 4 sub-blobs per point for irregular silhouette
-          for (let k = 0; k < 4; k++) {
-            const r1 = Math.sin(p.seed + k * 1.7891) * 0.5 + 0.5;
-            const r2 = Math.cos(p.seed * 1.31 + k * 2.9714) * 0.5 + 0.5;
-
-            const angle = (k / 4) * Math.PI * 2 + r1 * 0.9;
-            const dist = p.radius * (0.35 + r2 * 0.35);
-            const sx = p.x + Math.cos(angle) * dist;
-            const sy = p.y + Math.sin(angle) * dist;
-            const sr = p.radius * (0.35 + r1 * 0.25);
-
+          if (stampImg) {
+            const diam = p.radius * 2;
+            ctx.drawImage(stampImg, p.x - p.radius, p.y - p.radius, diam, diam);
+          } else {
             ctx.beginPath();
-            ctx.arc(sx, sy, sr, 0, Math.PI * 2);
+            ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
             ctx.fill();
           }
         }
 
-        ctx.globalAlpha = 1;
-
-        /* ── PASS 3: Gooey post-process — blur + alpha stack ── */
-        const blurCtx = blurCanvas.getContext("2d");
-        if (blurCtx) {
-          blurCtx.clearRect(0, 0, w, h);
-          blurCtx.filter = "blur(10px)";
-          blurCtx.drawImage(canvas, 0, 0);
-          blurCtx.filter = "none";
-
-          ctx.clearRect(0, 0, w, h);
-          ctx.globalCompositeOperation = "source-over";
-          for (let i = 0; i < 4; i++) {
-            ctx.drawImage(blurCanvas, 0, 0);
-          }
-        }
-
-        /* ── PASS 4: Fast exponential decay ── */
+        /* ── PASS 3: Exponential decay ── */
         for (let i = 0; i < points.length; i++) {
           const p = points[i];
           if (!p) continue;
           p.radius *= 0.93;
-          p.alpha *= 0.9;
+          p.alpha *= 0.89;
         }
 
-        pointsRef.current = points.filter(
-          (p) => p && p.alpha > 0.03 && p.radius > 1
-        );
+        pointsRef.current = points.filter((p) => p && p.alpha > 0.03 && p.radius > 1);
       }
 
       if (hasVisible) {
-        const url = canvas.toDataURL("image/png");
-        invertedLayer.style.webkitMaskImage = `url(${url})`;
-        invertedLayer.style.maskImage = `url(${url})`;
-        invertedLayer.style.opacity = "1";
+        // Blob / Object URL update: avoids expensive base64 encoding
+        canvas.toBlob((blob) => {
+          if (!blob) return;
+          const url = URL.createObjectURL(blob);
+          invertedLayer.style.webkitMaskImage = `url(${url})`;
+          invertedLayer.style.maskImage = `url(${url})`;
+          invertedLayer.style.opacity = "1";
+
+          if (lastUrlRef.current) {
+            URL.revokeObjectURL(lastUrlRef.current);
+          }
+          lastUrlRef.current = url;
+        }, "image/png");
+
         animFrameRef.current = requestAnimationFrame(render);
       } else {
         invertedLayer.style.opacity = "0";
         invertedLayer.style.webkitMaskImage = "none";
         invertedLayer.style.maskImage = "none";
+        if (lastUrlRef.current) {
+          URL.revokeObjectURL(lastUrlRef.current);
+          lastUrlRef.current = null;
+        }
         isRunningRef.current = false;
       }
     };
 
     const startLoop = () => {
-      if (!isRunningRef.current) {
+      if (!isRunningRef.current && isIntersectingRef.current) {
         isRunningRef.current = true;
         animFrameRef.current = requestAnimationFrame(render);
       }
     };
 
     const handlePointerMove = (e: PointerEvent) => {
+      if (!isIntersectingRef.current) return;
       const rect = container.getBoundingClientRect();
-      const x = e.clientX - rect.left;
-      const y = e.clientY - rect.top;
+      const x = (e.clientX - rect.left) * SCALE;
+      const y = (e.clientY - rect.top) * SCALE;
       const now = performance.now();
 
+      const baseRadius = Math.max(25, Math.min(40, window.innerHeight * 0.04)) * SCALE;
       const last = lastMouseRef.current;
-
-      // Smaller brush — 60–80px depending on viewport
-      const baseRadius = Math.max(
-        55,
-        Math.min(80, window.innerHeight * 0.08)
-      );
 
       if (last) {
         const dx = x - last.x;
         const dy = y - last.y;
         const dist = Math.hypot(dx, dy);
-
-        // Spacing between stamps — tight for smooth ribbon
-        const step = Math.max(4, baseRadius * 0.18);
+        const step = Math.max(3, baseRadius * 0.25);
         const steps = Math.max(1, Math.ceil(dist / step));
 
         for (let i = 1; i <= steps; i++) {
@@ -236,9 +258,8 @@ function useBrushMask(
       }
 
       lastMouseRef.current = { x, y, time: now };
-
-      if (pointsRef.current.length > 600) {
-        pointsRef.current = pointsRef.current.slice(-600);
+      if (pointsRef.current.length > 300) {
+        pointsRef.current = pointsRef.current.slice(-300);
       }
 
       startLoop();
@@ -248,55 +269,90 @@ function useBrushMask(
       lastMouseRef.current = null;
     };
 
-    container.addEventListener("pointermove", handlePointerMove);
-    container.addEventListener("pointerleave", handlePointerLeave);
+    container.addEventListener("pointermove", handlePointerMove, { passive: true });
+    container.addEventListener("pointerleave", handlePointerLeave, { passive: true });
 
     return () => {
+      observer.disconnect();
       window.removeEventListener("resize", syncSize);
       container.removeEventListener("pointermove", handlePointerMove);
       container.removeEventListener("pointerleave", handlePointerLeave);
       if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
+      if (lastUrlRef.current) URL.revokeObjectURL(lastUrlRef.current);
       isRunningRef.current = false;
     };
   }, [containerRef, invertedLayerRef, syncSize]);
 }
 
 /* ═══════════════════════════════════════════════════════════════
-   MAGNETIC HEADLINE — 3D tilt follows cursor
+   MAGNETIC HEADLINE — GSAP quickTo (0 React re-renders)
    ═══════════════════════════════════════════════════════════════ */
 function MagneticHeadline({ inverted = false }: { inverted?: boolean }) {
   const wrapperRef = useRef<HTMLDivElement>(null);
-  const [tilt, setTilt] = useState({ x: 0, y: 0 });
+  const targetRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const onMove = (e: MouseEvent) => {
-      const el = wrapperRef.current;
-      if (!el) return;
+    const el = wrapperRef.current;
+    const target = targetRef.current;
+    if (!el || !target) return;
 
+    if (
+      typeof window === "undefined" ||
+      window.matchMedia("(pointer: coarse)").matches ||
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
+      return;
+    }
+
+    const qX = gsap.quickTo(target, "rotateX", { duration: 0.5, ease: "power2.out" });
+    const qY = gsap.quickTo(target, "rotateY", { duration: 0.5, ease: "power2.out" });
+    const qScale = gsap.quickTo(target, "scale", { duration: 0.5, ease: "power2.out" });
+
+    let active = false;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        active = entry.isIntersecting;
+        if (!active) {
+          qX(0);
+          qY(0);
+          qScale(1);
+        }
+      },
+      { threshold: 0.1 }
+    );
+    observer.observe(el);
+
+    const onMove = (e: MouseEvent) => {
+      if (!active) return;
       const rect = el.getBoundingClientRect();
       const cx = rect.left + rect.width / 2;
       const cy = rect.top + rect.height / 2;
 
-      const dx = (e.clientX - cx) / (rect.width / 2); // -1..1
+      const dx = (e.clientX - cx) / (rect.width / 2);
       const dy = (e.clientY - cy) / (rect.height / 2);
 
-      // Cap influence — nearer = stronger
       const dist = Math.hypot(dx, dy);
       const influence = Math.max(0, 1 - dist * 0.6);
 
-      // rotateY responds to horizontal, rotateX to vertical (inverted)
-      const rotY = dx * influence * 6;   // max ~6deg
+      const rotY = dx * influence * 6;
       const rotX = -dy * influence * 6;
 
-      setTilt({ x: rotX, y: rotY });
+      qX(rotX);
+      qY(rotY);
+      qScale(1 + Math.min(Math.abs(rotX) + Math.abs(rotY), 6) * 0.003);
     };
 
-    const onLeave = () => setTilt({ x: 0, y: 0 });
+    const onLeave = () => {
+      qX(0);
+      qY(0);
+      qScale(1);
+    };
 
-    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mousemove", onMove, { passive: true });
     window.addEventListener("mouseleave", onLeave);
 
     return () => {
+      observer.disconnect();
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseleave", onLeave);
     };
@@ -307,25 +363,15 @@ function MagneticHeadline({ inverted = false }: { inverted?: boolean }) {
       ref={wrapperRef}
       style={{ perspective: "1200px", perspectiveOrigin: "center center" }}
     >
-      <motion.div
-        animate={{
-          rotateX: tilt.x,
-          rotateY: tilt.y,
-          scale: 1 + Math.min(Math.abs(tilt.x) + Math.abs(tilt.y), 6) * 0.003,
-        }}
-        transition={{
-          type: "spring",
-          stiffness: 180,
-          damping: 22,
-          mass: 0.6,
-        }}
+      <div
+        ref={targetRef}
         style={{
           transformStyle: "preserve-3d",
           willChange: "transform",
         }}
       >
         <HeadlineContent inverted={inverted} />
-      </motion.div>
+      </div>
     </div>
   );
 }
@@ -516,6 +562,8 @@ export default function About() {
           left: "clamp(1rem, 3.5vw, 5rem)",
           width: "clamp(120px, 14vw, 210px)",
           zIndex: 15,
+          filter:
+            "drop-shadow(0 25px 35px rgba(0, 0, 0, 0.45)) drop-shadow(0 10px 15px rgba(0, 0, 0, 0.3))",
         }}
         initial={{ opacity: 0, scale: 0.85, x: -20 }}
         whileInView={{ opacity: 1, scale: 1, x: 0 }}
@@ -529,11 +577,11 @@ export default function About() {
           <img
             src="/about-us-img/altima_chip.webp"
             alt="Altima Chip"
+            width={210}
+            height={210}
+            loading="lazy"
+            decoding="async"
             className="w-full h-auto object-contain"
-            style={{
-              filter:
-                "drop-shadow(0 25px 35px rgba(0, 0, 0, 0.45)) drop-shadow(0 10px 15px rgba(0, 0, 0, 0.3))",
-            }}
           />
         </motion.div>
       </motion.div>
@@ -546,6 +594,8 @@ export default function About() {
           right: "clamp(2rem, 8vw, 13rem)",
           width: "clamp(260px, 29vw, 440px)",
           zIndex: 15,
+          filter:
+            "drop-shadow(0 30px 45px rgba(0, 0, 0, 0.38)) drop-shadow(0 12px 20px rgba(0, 0, 0, 0.25))",
         }}
         initial={{ opacity: 0, scale: 0.9, y: -30 }}
         whileInView={{ opacity: 1, scale: 1, y: 0 }}
@@ -559,11 +609,11 @@ export default function About() {
           <img
             src="/about-us-img/glass_monitor.webp"
             alt="Glass Monitor"
+            width={440}
+            height={440}
+            loading="lazy"
+            decoding="async"
             className="w-full h-auto object-contain"
-            style={{
-              filter:
-                "drop-shadow(0 30px 45px rgba(0, 0, 0, 0.38)) drop-shadow(0 12px 20px rgba(0, 0, 0, 0.25))",
-            }}
           />
         </motion.div>
       </motion.div>
@@ -576,6 +626,8 @@ export default function About() {
           right: "clamp(2rem, 6vw, 9rem)",
           width: "clamp(240px, 26vw, 400px)",
           zIndex: 15,
+          filter:
+            "drop-shadow(0 25px 35px rgba(0, 0, 0, 0.35)) drop-shadow(0 8px 16px rgba(0, 0, 0, 0.25))",
         }}
         initial={{ opacity: 0, scale: 0.9, y: 30 }}
         whileInView={{ opacity: 1, scale: 1, y: 0 }}
@@ -590,11 +642,11 @@ export default function About() {
           <img
             src="/about-us-img/glass_terminal.webp"
             alt="Glass Terminal"
+            width={400}
+            height={400}
+            loading="lazy"
+            decoding="async"
             className="w-full h-auto object-contain"
-            style={{
-              filter:
-                "drop-shadow(0 25px 35px rgba(0, 0, 0, 0.35)) drop-shadow(0 8px 16px rgba(0, 0, 0, 0.25))",
-            }}
           />
           <div
             className="absolute -bottom-3 left-1/2 -translate-x-1/2 w-4/5 h-3 bg-black/25 blur-md rounded-full pointer-events-none"

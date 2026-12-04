@@ -2,6 +2,8 @@
 import { useRef, useEffect, useState } from "react";
 import { gsap } from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
+import { SCROLL_CONFIG } from "@/config/scroll";
+import { waitForAntonFont, refreshScroll, scrollToTarget } from "@/lib/scroll";
 
 gsap.registerPlugin(ScrollTrigger);
 
@@ -376,7 +378,7 @@ export default function Process({ variant = "home" }: { variant?: "home" | "comp
     const off = targetsRef.current[i];
     if (!stick || off === undefined) return;
     const top = stick.getBoundingClientRect().top + window.scrollY;
-    window.scrollTo({ top: Math.round(top + off), behavior: "smooth" });
+    scrollToTarget(Math.round(top + off));
   };
 
   useEffect(() => {
@@ -444,9 +446,9 @@ export default function Process({ variant = "home" }: { variant?: "home" | "comp
         const route = buildRoute(pts);
         const cam0 = pts[0]!;
 
-        const introPx = vh * 1.1;
-        const routePx = route.total * 0.82;
-        const holdPx = vh * 0.4; // final beat: CTA stays readable before the section unpins
+        const introPx = vh * SCROLL_CONFIG.process.introHoldVh;
+        const routePx = route.total * SCROLL_CONFIG.process.routeFactor;
+        const holdPx = vh * 0.3; // final beat: CTA stays readable before the section unpins
         const total = introPx + routePx + holdPx;
         const newH = vh + total;
         stick.style.height = `${newH}px`;
@@ -847,7 +849,7 @@ export default function Process({ variant = "home" }: { variant?: "home" | "comp
       }, section);
 
       /* our wrapper height changed → let OTHER ScrollTriggers re-measure (once, only if needed) */
-      if (needRefresh) requestAnimationFrame(() => !disposed && ScrollTrigger.refresh());
+      if (needRefresh) requestAnimationFrame(() => !disposed && refreshScroll());
     };
 
     /* sleep when far from the viewport: no ticker, no ring spin, no rect reads */
@@ -877,12 +879,7 @@ export default function Process({ variant = "home" }: { variant?: "home" | "comp
       build();
       track.querySelectorAll<HTMLElement>("[data-block]").forEach((b) => ro?.observe(b));
     };
-    const fonts = document.fonts;
-    if (fonts) {
-      Promise.all([fonts.ready, fonts.load('40px "Anton"').catch(() => null)]).then(start, start);
-    } else {
-      start();
-    }
+    waitForAntonFont().then(start);
 
     let t: number | undefined;
     const onResize = () => {

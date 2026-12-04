@@ -285,7 +285,18 @@ export default function Nav({ isVisible = true }: NavProps) {
                         onClick={() => setOpen(false)}
                       >
                         <span className="nv-img" aria-hidden="true">
-                          {link.img ? <img src={link.img} alt="" loading="lazy" /> : <BurstTile />}
+                          {open && link.img ? (
+                            <img
+                              src={link.img}
+                              alt=""
+                              loading="lazy"
+                              decoding="async"
+                              width={58}
+                              height={58}
+                            />
+                          ) : (
+                            <BurstTile />
+                          )}
                         </span>
                         <span className="nv-slide">
                           <span className="nv-mask" aria-hidden="true">

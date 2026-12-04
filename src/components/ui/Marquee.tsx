@@ -1,7 +1,7 @@
 import { forwardRef } from "react";
 
-const Marquee = forwardRef<HTMLDivElement, { color: string }>(
-  ({ color }, ref) => {
+const Marquee = forwardRef<HTMLDivElement, { color: string; isPaused?: boolean }>(
+  ({ color, isPaused = false }, ref) => {
     return (
       <div
         ref={ref}
@@ -18,6 +18,7 @@ const Marquee = forwardRef<HTMLDivElement, { color: string }>(
           style={{
             display: "flex",
             animation: "marquee 30s linear infinite",
+            animationPlayState: isPaused ? "paused" : "running",
             willChange: "transform",
           }}
         >

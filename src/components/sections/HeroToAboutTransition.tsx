@@ -2,42 +2,17 @@ import { useRef, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { gsap } from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
+import { SCROLL_CONFIG } from "@/config/scroll";
+import { refreshScroll } from "@/lib/scroll";
 
 gsap.registerPlugin(ScrollTrigger);
-
-/* ═══════════════════════════════════════════════════════════════
-   HERO → ABOUT  OBYS-STYLE DONUT TRANSITION — VECTOR VERSION
-
-   • ONE lime shape, pure SVG, no CSS scale(). It is a <circle> drawn
-     with a stroke:  outer radius ro, inner radius ri.
-         ri = 0  → solid ball / disk
-         ri > 0  → donut (the hole opens inside the SAME shape)
-     plus one center <circle> dot.  Radii are animated as SVG
-     attributes, so the browser re-rasterizes the vector every frame
-     → edges stay razor sharp at any size (no bitmap upscaling).
-   • ONE ScrollTrigger / ONE timeline, scrub 0.6, pin +=600.
-
-   Timeline
-     A  (hand-off → pin start) : ball glides clock rim → dead center
-     B  pin 0   → 45%  : ball grows to disk, hole opens (donut), dot spawns
-        pin 45% → 85%  : ring + hole + dot grow exponentially → flood #D2FF00
-        pin 85% → 100% : flood fades out while About fades in (opacity 0→1,
-                         y 40→0). Fully reversible on scroll-up.
-
-   About is pulled up over the pinned black canvas (margin-top:-100vh,
-   z-index 2, opacity 0) so it is really on screen when it fades in.
-
-   Hero.tsx edit (hand-off, nothing else):
-     const orbitDotOpacity = useTransform(smooth, [0, 0.7, 0.72], [1, 1, 0]);
-   Order in page:  <Hero /> <HeroToAboutTransition /> <About /> <Services />
-   ═══════════════════════════════════════════════════════════════ */
 
 const LIME = "#D2FF00";
 const BALL_R = 9; // px, ScrollWatch dot is 18px
 const ORBIT_R = 98;
 const WATCH_TOP = 0.7;
-const HANDOFF = 0.7;
-const PIN = 600;
+const HANDOFF = SCROLL_CONFIG.hero.handoffProgress;
+const PIN = SCROLL_CONFIG.heroToAbout.pinPx;
 
 export default function HeroToAboutTransition() {
   const wrapperRef = useRef<HTMLDivElement>(null);
@@ -78,7 +53,12 @@ export default function HeroToAboutTransition() {
        they can never peek/overlap during the transition, forward OR reverse. */
     const lower: HTMLElement[] = [];
     for (let el = pull.nextElementSibling; el; el = el.nextElementSibling) lower.push(el as HTMLElement);
-    const curtain = (done: boolean) => lower.forEach((el) => (el.style.visibility = done ? "" : "hidden"));
+    let lastCurtainState: boolean | null = null;
+    const curtain = (done: boolean) => {
+      if (lastCurtainState === done) return;
+      lastCurtainState = done;
+      lower.forEach((el) => (el.style.visibility = done ? "" : "hidden"));
+    };
 
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
       gsap.set(overlay, { display: "none" });
@@ -121,7 +101,9 @@ export default function HeroToAboutTransition() {
         const s = { y: 0, ro: BALL_R, ri: 0, dr: 0 };
         gsap.set(s, { y: startY }); // explicit start = clock rim, 6 o'clock
         const off = { x: 0, y: 0 }; // hand-off correction (hero dot → rim), decays to 0
-        const render = () => {
+        let isOverlayActive = false;
+        const render = (force = false) => {
+          if (!isOverlayActive && !force) return;
           const cx = vw / 2 + off.x;
           const cy = vh / 2 + s.y + off.y;
           const sw = Math.max(0, s.ro - s.ri);
@@ -133,7 +115,7 @@ export default function HeroToAboutTransition() {
           dot.setAttribute("cy", String(cy));
           dot.setAttribute("r", String(Math.max(0, s.dr)));
         };
-        render();
+        render(true);
         gsap.set(overlay, { visibility: "hidden" });
         gsap.set(svg, { opacity: 1 });
         gsap.set(wrapper, { backgroundColor: "#000000" });
@@ -213,6 +195,7 @@ export default function HeroToAboutTransition() {
               gsap.set(overlay, { visibility: on ? "visible" : "hidden" });
             },
             onToggle: (self) => {
+              isOverlayActive = self.isActive;
               if (!self.isActive) gsap.set(overlay, { visibility: "hidden" });
             },
             // ── boundary snap: scrub smoothing (0.6s) must never let the page layout
@@ -255,13 +238,13 @@ export default function HeroToAboutTransition() {
           at(revealAt)
         );
       });
-      ScrollTrigger.refresh();
+      refreshScroll();
     };
 
     build();
 
-    // late layout changes (fonts / images / dynamic content) → re-measure
-    const refresh = () => ScrollTrigger.refresh();
+    // centralized debounced refresh
+    const refresh = () => refreshScroll();
     window.addEventListener("load", refresh);
     document.fonts?.ready.then(refresh);
 

@@ -2,6 +2,8 @@
 import { useRef, useEffect, useState } from "react";
 import { gsap } from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
+import { SCROLL_CONFIG } from "@/config/scroll";
+import { waitForAntonFont, refreshScroll } from "@/lib/scroll";
 
 gsap.registerPlugin(ScrollTrigger);
 
@@ -448,7 +450,7 @@ export default function TeamShowcase() {
       head.style.visibility = "visible";
       render(0.016, true); // first frame even if asleep
       activate(active);
-      if (needRefresh) requestAnimationFrame(() => !disposed && ScrollTrigger.refresh());
+      if (needRefresh) requestAnimationFrame(() => !disposed && refreshScroll());
     };
 
     const io = new IntersectionObserver(
@@ -460,9 +462,7 @@ export default function TeamShowcase() {
     );
     io.observe(stick);
 
-    const fonts = document.fonts;
-    if (fonts) Promise.all([fonts.ready, fonts.load('40px "Anton"').catch(() => null)]).then(build, build);
-    else build();
+    waitForAntonFont().then(build);
 
     let t: number | undefined;
     const onResize = () => {
