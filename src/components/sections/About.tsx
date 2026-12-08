@@ -1,659 +1,354 @@
-import { useRef, useEffect, useCallback } from "react";
-import { motion } from "framer-motion";
+import { useRef, useEffect } from "react";
 import { gsap } from "gsap";
 
 /* ═══════════════════════════════════════════════════════════════
-   OPTIMIZED LIQUID PAINT REVEAL + MAGNETIC TYPOGRAPHY
+   ABOUT — editorial statement on lime
+   Same contract as before with HeroToAboutTransition:
+     • section keeps id="about" and min-height:100vh
+     • there are no <img> tags here any more (glass objects removed)
+     • section is switched to visibility:visible by the transition; we
+       watch inline style (MutationObserver) and play ONE entrance.
+       Reverse scroll resets it so it replays cleanly.
+
+   Look: one big statement over a cobalt disc (echoes the hero donut).
+   Where the headline crosses the disc it flips to lime (a clipped
+   duplicate of the headline, same layout, same transforms).
+   Motion = hairlines draw, headline rises out of masks, disc opens
+   from its centre, copy follows. Hover on the headline: letters near
+   the cursor lift. The disc drifts slightly with the cursor.
+   No images in this section any more.
+
+   CTA is a plain <button>. Pass onCtaClick later, or wrap in a Link.
    ═══════════════════════════════════════════════════════════════ */
 
-interface BrushPoint {
-  x: number;
-  y: number;
-  radius: number;
-  alpha: number;
-  seed: number;
-}
+const LIME = "#D2FF00";
+const INK = "#0B0B0C";
+const COBALT = "#1B2FFF";
 
-const SCALE = 0.45; // 0.45x downsampled mask canvas for lightweight execution
+const PRINCIPLES = [
+  { t: "FOUNDER-FIRST", d: "Just founders. No pitch decks." },
+  { t: "LIVE IN WEEKS", d: "Not months." },
+  { t: "FREE DEMO IN 2 HRS", d: "See it before you commit." },
+];
 
-function useBrushMask(
-  containerRef: React.RefObject<HTMLElement | null>,
-  invertedLayerRef: React.RefObject<HTMLDivElement | null>
-) {
-  const maskCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const stampCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const pointsRef = useRef<BrushPoint[]>([]);
-  const lastMouseRef = useRef<{ x: number; y: number; time: number } | null>(null);
-  const animFrameRef = useRef<number | null>(null);
-  const isRunningRef = useRef<boolean>(false);
-  const isIntersectingRef = useRef<boolean>(false);
-  const sizeRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
-  const lastUrlRef = useRef<string | null>(null);
-  const lastRenderTimeRef = useRef<number>(0);
-
-  const syncSize = useCallback(() => {
-    const canvas = maskCanvasRef.current;
-    const container = containerRef.current;
-    if (!canvas || !container) return;
-
-    const rect = container.getBoundingClientRect();
-    const w = Math.max(10, Math.round(rect.width * SCALE));
-    const h = Math.max(10, Math.round(rect.height * SCALE));
-
-    canvas.width = w;
-    canvas.height = h;
-    sizeRef.current = { w, h };
-  }, [containerRef]);
-
-  useEffect(() => {
-    // Only run on fine-pointer devices without reduced-motion preference
-    if (
-      typeof window === "undefined" ||
-      window.matchMedia("(pointer: coarse)").matches ||
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches
-    ) {
-      return;
-    }
-
-    const container = containerRef.current;
-    const invertedLayer = invertedLayerRef.current;
-    if (!container || !invertedLayer) return;
-
-    const canvas = document.createElement("canvas");
-    maskCanvasRef.current = canvas;
-
-    // Pre-render soft circular stamp sprite once offscreen
-    const stamp = document.createElement("canvas");
-    stamp.width = 100;
-    stamp.height = 100;
-    const sctx = stamp.getContext("2d");
-    if (sctx) {
-      const g = sctx.createRadialGradient(50, 50, 0, 50, 50, 50);
-      g.addColorStop(0, "rgba(255, 255, 255, 1)");
-      g.addColorStop(0.45, "rgba(255, 255, 255, 0.9)");
-      g.addColorStop(0.8, "rgba(255, 255, 255, 0.35)");
-      g.addColorStop(1, "rgba(255, 255, 255, 0)");
-      sctx.fillStyle = g;
-      sctx.beginPath();
-      sctx.arc(50, 50, 50, 0, Math.PI * 2);
-      sctx.fill();
-    }
-    stampCanvasRef.current = stamp;
-
-    syncSize();
-    window.addEventListener("resize", syncSize);
-
-    // Gate execution with IntersectionObserver: sleep completely when off-screen
-    const observer = new IntersectionObserver(
-      ([entry]) => {
-        isIntersectingRef.current = entry.isIntersecting;
-        if (!entry.isIntersecting && isRunningRef.current) {
-          if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
-          isRunningRef.current = false;
-        }
-      },
-      { threshold: 0.05 }
-    );
-    observer.observe(container);
-
-    const render = (now: number) => {
-      if (!isIntersectingRef.current) {
-        isRunningRef.current = false;
-        return;
-      }
-
-      // Throttle mask canvas updates to ~30 fps
-      if (now - lastRenderTimeRef.current < 30) {
-        animFrameRef.current = requestAnimationFrame(render);
-        return;
-      }
-      lastRenderTimeRef.current = now;
-
-      const ctx = canvas.getContext("2d");
-      const { w, h } = sizeRef.current;
-
-      if (!ctx || w === 0 || h === 0) {
-        isRunningRef.current = false;
-        return;
-      }
-
-      ctx.clearRect(0, 0, w, h);
-
-      const points = pointsRef.current;
-      let hasVisible = false;
-
-      if (points.length > 0) {
-        ctx.fillStyle = "#ffffff";
-        ctx.strokeStyle = "#ffffff";
-
-        /* ── PASS 1: Curved connected path for ribbon ── */
-        if (points.length >= 3) {
-          ctx.lineCap = "round";
-          ctx.lineJoin = "round";
-
-          for (let i = 1; i < points.length - 1; i++) {
-            const p0 = points[i];
-            const p1 = points[i + 1];
-            if (!p0 || !p1 || p0.alpha <= 0.02 || p1.alpha <= 0.02) continue;
-
-            const midX = (p0.x + p1.x) / 2;
-            const midY = (p0.y + p1.y) / 2;
-            const avgRadius = (p0.radius + p1.radius) / 2;
-            const avgAlpha = (p0.alpha + p1.alpha) / 2;
-
-            ctx.globalAlpha = avgAlpha * 0.9;
-            ctx.lineWidth = avgRadius * 1.3;
-
-            ctx.beginPath();
-            const prev = points[i - 1];
-            if (!prev) continue;
-            const prevMidX = (prev.x + p0.x) / 2;
-            const prevMidY = (prev.y + p0.y) / 2;
-            ctx.moveTo(prevMidX, prevMidY);
-            ctx.quadraticCurveTo(p0.x, p0.y, midX, midY);
-            ctx.stroke();
-          }
-        }
-
-        /* ── PASS 2: Pre-rendered soft stamps for organic edge ── */
-        const stampImg = stampCanvasRef.current;
-        for (let i = 0; i < points.length; i++) {
-          const p = points[i];
-          if (!p || p.alpha <= 0.02 || p.radius <= 1) continue;
-
-          hasVisible = true;
-          ctx.globalAlpha = p.alpha;
-
-          if (stampImg) {
-            const diam = p.radius * 2;
-            ctx.drawImage(stampImg, p.x - p.radius, p.y - p.radius, diam, diam);
-          } else {
-            ctx.beginPath();
-            ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
-            ctx.fill();
-          }
-        }
-
-        /* ── PASS 3: Exponential decay ── */
-        for (let i = 0; i < points.length; i++) {
-          const p = points[i];
-          if (!p) continue;
-          p.radius *= 0.93;
-          p.alpha *= 0.89;
-        }
-
-        pointsRef.current = points.filter((p) => p && p.alpha > 0.03 && p.radius > 1);
-      }
-
-      if (hasVisible) {
-        // Blob / Object URL update: avoids expensive base64 encoding
-        canvas.toBlob((blob) => {
-          if (!blob) return;
-          const url = URL.createObjectURL(blob);
-          invertedLayer.style.webkitMaskImage = `url(${url})`;
-          invertedLayer.style.maskImage = `url(${url})`;
-          invertedLayer.style.opacity = "1";
-
-          if (lastUrlRef.current) {
-            URL.revokeObjectURL(lastUrlRef.current);
-          }
-          lastUrlRef.current = url;
-        }, "image/png");
-
-        animFrameRef.current = requestAnimationFrame(render);
-      } else {
-        invertedLayer.style.opacity = "0";
-        invertedLayer.style.webkitMaskImage = "none";
-        invertedLayer.style.maskImage = "none";
-        if (lastUrlRef.current) {
-          URL.revokeObjectURL(lastUrlRef.current);
-          lastUrlRef.current = null;
-        }
-        isRunningRef.current = false;
-      }
-    };
-
-    const startLoop = () => {
-      if (!isRunningRef.current && isIntersectingRef.current) {
-        isRunningRef.current = true;
-        animFrameRef.current = requestAnimationFrame(render);
-      }
-    };
-
-    const handlePointerMove = (e: PointerEvent) => {
-      if (!isIntersectingRef.current) return;
-      const rect = container.getBoundingClientRect();
-      const x = (e.clientX - rect.left) * SCALE;
-      const y = (e.clientY - rect.top) * SCALE;
-      const now = performance.now();
-
-      const baseRadius = Math.max(25, Math.min(40, window.innerHeight * 0.04)) * SCALE;
-      const last = lastMouseRef.current;
-
-      if (last) {
-        const dx = x - last.x;
-        const dy = y - last.y;
-        const dist = Math.hypot(dx, dy);
-        const step = Math.max(3, baseRadius * 0.25);
-        const steps = Math.max(1, Math.ceil(dist / step));
-
-        for (let i = 1; i <= steps; i++) {
-          const t = i / steps;
-          pointsRef.current.push({
-            x: last.x + dx * t,
-            y: last.y + dy * t,
-            radius: baseRadius,
-            alpha: 1,
-            seed: Math.random() * 1000,
-          });
-        }
-      } else {
-        pointsRef.current.push({
-          x,
-          y,
-          radius: baseRadius,
-          alpha: 1,
-          seed: Math.random() * 1000,
-        });
-      }
-
-      lastMouseRef.current = { x, y, time: now };
-      if (pointsRef.current.length > 300) {
-        pointsRef.current = pointsRef.current.slice(-300);
-      }
-
-      startLoop();
-    };
-
-    const handlePointerLeave = () => {
-      lastMouseRef.current = null;
-    };
-
-    container.addEventListener("pointermove", handlePointerMove, { passive: true });
-    container.addEventListener("pointerleave", handlePointerLeave, { passive: true });
-
-    return () => {
-      observer.disconnect();
-      window.removeEventListener("resize", syncSize);
-      container.removeEventListener("pointermove", handlePointerMove);
-      container.removeEventListener("pointerleave", handlePointerLeave);
-      if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
-      if (lastUrlRef.current) URL.revokeObjectURL(lastUrlRef.current);
-      isRunningRef.current = false;
-    };
-  }, [containerRef, invertedLayerRef, syncSize]);
-}
-
-/* ═══════════════════════════════════════════════════════════════
-   MAGNETIC HEADLINE — GSAP quickTo (0 React re-renders)
-   ═══════════════════════════════════════════════════════════════ */
-function MagneticHeadline({ inverted = false }: { inverted?: boolean }) {
-  const wrapperRef = useRef<HTMLDivElement>(null);
-  const targetRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const el = wrapperRef.current;
-    const target = targetRef.current;
-    if (!el || !target) return;
-
-    if (
-      typeof window === "undefined" ||
-      window.matchMedia("(pointer: coarse)").matches ||
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches
-    ) {
-      return;
-    }
-
-    const qX = gsap.quickTo(target, "rotateX", { duration: 0.5, ease: "power2.out" });
-    const qY = gsap.quickTo(target, "rotateY", { duration: 0.5, ease: "power2.out" });
-    const qScale = gsap.quickTo(target, "scale", { duration: 0.5, ease: "power2.out" });
-
-    let active = false;
-    const observer = new IntersectionObserver(
-      ([entry]) => {
-        active = entry.isIntersecting;
-        if (!active) {
-          qX(0);
-          qY(0);
-          qScale(1);
-        }
-      },
-      { threshold: 0.1 }
-    );
-    observer.observe(el);
-
-    const onMove = (e: MouseEvent) => {
-      if (!active) return;
-      const rect = el.getBoundingClientRect();
-      const cx = rect.left + rect.width / 2;
-      const cy = rect.top + rect.height / 2;
-
-      const dx = (e.clientX - cx) / (rect.width / 2);
-      const dy = (e.clientY - cy) / (rect.height / 2);
-
-      const dist = Math.hypot(dx, dy);
-      const influence = Math.max(0, 1 - dist * 0.6);
-
-      const rotY = dx * influence * 6;
-      const rotX = -dy * influence * 6;
-
-      qX(rotX);
-      qY(rotY);
-      qScale(1 + Math.min(Math.abs(rotX) + Math.abs(rotY), 6) * 0.003);
-    };
-
-    const onLeave = () => {
-      qX(0);
-      qY(0);
-      qScale(1);
-    };
-
-    window.addEventListener("mousemove", onMove, { passive: true });
-    window.addEventListener("mouseleave", onLeave);
-
-    return () => {
-      observer.disconnect();
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseleave", onLeave);
-    };
-  }, []);
-
+function Letters({ text }: { text: string }) {
   return (
-    <div
-      ref={wrapperRef}
-      style={{ perspective: "1200px", perspectiveOrigin: "center center" }}
-    >
-      <div
-        ref={targetRef}
-        style={{
-          transformStyle: "preserve-3d",
-          willChange: "transform",
-        }}
-      >
-        <HeadlineContent inverted={inverted} />
-      </div>
-    </div>
+    <>
+      {Array.from(text).map((ch, i) =>
+        ch === " " ? (
+          <span key={i} aria-hidden="true" style={{ display: "inline-block", width: "0.24em" }} />
+        ) : (
+          <span key={i} className="ab-ch" aria-hidden="true">
+            {ch}
+          </span>
+        )
+      )}
+    </>
   );
 }
 
-/* ═══════════════════════════════════════════════════════════════
-   SHARED CONTENT — used in both layers
-   ═══════════════════════════════════════════════════════════════ */
-function HeadlineContent({ inverted = false }: { inverted?: boolean }) {
+const LINES = ["Software studio", "for founders", "who ship."];
+
+function Headline({ clone = false }: { clone?: boolean }) {
   return (
     <h2
-      style={{
-        fontFamily: '"Anton", sans-serif',
-        lineHeight: 0.94,
-        letterSpacing: "-0.015em",
-        color: inverted ? "#FFFFFF" : "#0B0B0C",
-      }}
-      className="text-5xl sm:text-6xl md:text-7xl lg:text-[5.5rem] font-normal uppercase max-w-2xl lg:max-w-3xl"
+      className={clone ? "ab-h ab-h-clone" : "ab-h ab-h-main"}
+      aria-hidden={clone ? "true" : undefined}
+      aria-label={clone ? undefined : "Software studio for founders who ship."}
     >
-      SOFTWARE STUDIO FOR <br className="hidden sm:inline" />
-      FOUNDERS WHO SHIP
+      {LINES.map((l, i) => (
+        <div key={l} className={`ab-line ab-l${i + 1}`}>
+          <span className="ab-line-in" aria-hidden="true">
+            <Letters text={l} />
+          </span>
+        </div>
+      ))}
     </h2>
   );
 }
 
-function AboutContent({
-  inverted,
-  magnetic,
-}: {
-  inverted: boolean;
-  magnetic?: boolean;
-}) {
-  const textColor = inverted ? "#FFFFFF" : "#0B0B0C";
-  const bodyColor = inverted ? "rgba(255,255,255,0.85)" : "#052E16";
-  const badgeTextColor = inverted ? "#FFFFFF" : "#0B0B0C";
-  const badgeBg = inverted
-    ? "rgba(255, 255, 255, 0.08)"
-    : "rgba(11, 11, 12, 0.06)";
-  const badgeBorder = inverted
-    ? "rgba(255, 255, 255, 0.15)"
-    : "rgba(11, 11, 12, 0.12)";
+type AboutProps = {
+  ctaLabel?: string;
+  onCtaClick?: () => void;
+};
+
+export default function About({ ctaLabel = "Book a free demo", onCtaClick }: AboutProps) {
+  const sectionRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    const section = sectionRef.current;
+    if (!section) return;
+
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const fine = window.matchMedia("(hover: hover) and (pointer: fine)").matches;
+    if (reduced) {
+      section.classList.add("ab-static");
+      return;
+    }
+
+    const q = <T extends Element>(sel: string) => Array.from(section.querySelectorAll<T>(sel));
+    let played = false;
+    let inView = false;
+    const cleanups: Array<() => void> = [];
+
+    const ctx = gsap.context(() => {
+      /* ───────── the one entrance timeline ───────── */
+      const tl = gsap.timeline({ paused: true, defaults: { ease: "expo.out" } });
+
+      // structure: hairlines draw across
+      tl.fromTo(".ab-rule", { scaleX: 0 }, { scaleX: 1, duration: 1.2, ease: "power3.inOut", stagger: 0.12 }, 0);
+      tl.fromTo(".ab-meta", { opacity: 0, y: 10 }, { opacity: 1, y: 0, duration: 0.8, stagger: 0.08 }, 0.25);
+
+      // headline: each line rises out of its own mask
+      // (main + clone copies move together: delay by line index)
+      tl.fromTo(".ab-line-in", { yPercent: 115 }, { yPercent: 0, duration: 1.2, stagger: (i: number) => (i % 3) * 0.1 }, 0.2);
+
+      // cobalt disc opens from its centre (CSS var drives disc scale AND the lime clip radius)
+      tl.fromTo(".ab-hwrap", { "--s": 0 }, { "--s": 1, duration: 1.5, ease: "power4.out" }, 0.45);
+      tl.fromTo(".ab-orbit", { opacity: 0 }, { opacity: 1, duration: 0.8, ease: "power2.out" }, 1.4);
+
+      // supporting copy, button, principles
+      tl.fromTo(".ab-copy", { y: 22, opacity: 0 }, { y: 0, opacity: 1, duration: 0.9 }, 0.85);
+      tl.fromTo(".ab-cta", { y: 22, opacity: 0 }, { y: 0, opacity: 1, duration: 0.9 }, 0.95);
+      tl.fromTo(".ab-pr", { y: 22, opacity: 0 }, { y: 0, opacity: 1, duration: 0.8, stagger: 0.08 }, 1.0);
+
+      /* ───────── play when the section is VISIBLE (donut landed) AND on screen ───────── */
+      const evaluate = () => {
+        const visible = section.style.visibility !== "hidden"; // set inline by HeroToAboutTransition
+        if (visible && inView && !played) {
+          played = true;
+          tl.play(0);
+        } else if (!visible && played) {
+          played = false;
+          tl.pause(0);
+        }
+      };
+
+      const io = new IntersectionObserver(
+        ([e]) => {
+          inView = !!e && e.isIntersecting;
+          section.classList.toggle("ab-paused", !inView);
+          evaluate();
+        },
+        { threshold: 0.2 }
+      );
+      io.observe(section);
+      const mo = new MutationObserver(evaluate);
+      mo.observe(section, { attributes: true, attributeFilter: ["style"] });
+      cleanups.push(() => {
+        io.disconnect();
+        mo.disconnect();
+      });
+
+      /* ───────── interaction (fine pointers, on screen only) ───────── */
+      if (fine) {
+        const wrap = section.querySelector<HTMLElement>(".ab-hwrap")!;
+        const mains = q<HTMLElement>(".ab-h-main .ab-ch");
+        const clones = q<HTMLElement>(".ab-h-clone .ab-ch");
+        const letters = mains.map((el, i) => ({
+          el,
+          y: gsap.quickTo([el, clones[i]], "y", { duration: 0.6, ease: "power3" }),
+          r: gsap.quickTo([el, clones[i]], "rotation", { duration: 0.6, ease: "power3" }),
+          cx: 0,
+          cy: 0,
+        }));
+        let fs = 120;
+        const measure = () => {
+          fs = parseFloat(getComputedStyle(mains[0]).fontSize) || 120;
+          for (const l of letters) {
+            const b = l.el.getBoundingClientRect();
+            l.cx = b.left + b.width / 2;
+            l.cy = b.top + b.height / 2;
+          }
+        };
+        const h = section.querySelector<HTMLElement>(".ab-h-main")!;
+        let hovering = false;
+        const onHEnter = () => {
+          hovering = true;
+          measure();
+        };
+        const onHMove = (e: PointerEvent) => {
+          if (!hovering) return;
+          const radius = fs * 1.5;
+          for (const l of letters) {
+            const d = Math.hypot(e.clientX - l.cx, e.clientY - l.cy);
+            const k = Math.max(0, 1 - d / radius);
+            const e2 = k * k * (3 - 2 * k); // smoothstep
+            l.y(-e2 * fs * 0.12);
+            l.r(e2 * (e.clientX < l.cx ? 4 : -4));
+          }
+        };
+        const onHLeave = () => {
+          hovering = false;
+          for (const l of letters) (l.y(0), l.r(0));
+        };
+        h.addEventListener("pointerenter", onHEnter);
+        h.addEventListener("pointermove", onHMove, { passive: true });
+        h.addEventListener("pointerleave", onHLeave);
+
+        const dx = gsap.quickTo(wrap, "--dx", { duration: 1.1, ease: "power3" });
+        const dy = gsap.quickTo(wrap, "--dy", { duration: 1.1, ease: "power3" });
+        const onMove = (e: PointerEvent) => {
+          if (!inView) return;
+          dx((e.clientX / window.innerWidth - 0.5) * 36);
+          dy((e.clientY / window.innerHeight - 0.5) * 36);
+        };
+        const onLeave = () => (dx(0), dy(0));
+        section.addEventListener("pointermove", onMove, { passive: true });
+        section.addEventListener("pointerleave", onLeave);
+        window.addEventListener("resize", measure);
+        cleanups.push(() => {
+          h.removeEventListener("pointerenter", onHEnter);
+          h.removeEventListener("pointermove", onHMove);
+          h.removeEventListener("pointerleave", onHLeave);
+          section.removeEventListener("pointermove", onMove);
+          section.removeEventListener("pointerleave", onLeave);
+          window.removeEventListener("resize", measure);
+        });
+      }
+
+      evaluate();
+    }, section);
+
+    return () => {
+      cleanups.forEach((f) => f());
+      ctx.revert();
+    };
+  }, []);
+
+  const css = `
+    .ab-root{--ink:${INK};--lime:${LIME};--cobalt:${COBALT};position:relative;min-height:100vh;width:100%;overflow:hidden;background:var(--lime);color:var(--ink)}
+    .ab-inner{position:relative;min-height:100vh;box-sizing:border-box;display:flex;flex-direction:column;
+      padding:clamp(4.6rem,10vh,6.4rem) clamp(1.1rem,3vw,3rem) 0}
+
+    /* hairlines */
+    .ab-rule{position:relative;z-index:3;display:block;height:1.5px;background:var(--ink);transform-origin:left}
+
+    /* top meta row */
+    .ab-top{position:relative;z-index:3;display:flex;justify-content:space-between;align-items:center;padding:.85rem 0 0;flex:none;
+      font:600 .72rem/1 "Inter",system-ui,sans-serif;letter-spacing:.04em}
+    .ab-top span:last-child{opacity:.65}
+
+    /* statement */
+    .ab-main{position:relative;flex:1;min-height:0;display:flex;flex-direction:column;justify-content:center;padding:clamp(1rem,3vh,2.4rem) 0}
+    .ab-hwrap{--R:min(19vw,28vh);--cx:65%;--cy:54%;--s:1;--dx:0;--dy:0;position:relative}
+    .ab-h{margin:0;font-family:"Anton",sans-serif;font-weight:400;text-transform:uppercase;letter-spacing:-.012em;
+      line-height:.9;font-size:min(9.4vw,16.5vh)}
+    .ab-h-main{position:relative;z-index:1}
+    .ab-h-main .ab-l2{color:var(--cobalt)}
+    .ab-h-clone{position:absolute;left:0;top:0;width:100%;z-index:2;pointer-events:none;color:var(--lime);
+      clip-path:circle(calc(var(--R) * var(--s)) at calc(var(--cx) + var(--dx) * 1px) calc(var(--cy) + var(--dy) * 1px))}
+    .ab-line{overflow:hidden;padding:.1em 0;margin:-.1em 0}
+    .ab-line-in{display:block;white-space:nowrap}
+    .ab-ch{display:inline-block;will-change:transform}
+
+    /* cobalt disc, sits behind the headline */
+    .ab-disc{position:absolute;z-index:0;pointer-events:none;width:calc(var(--R) * 2);height:calc(var(--R) * 2);
+      left:calc(var(--cx) - var(--R));top:calc(var(--cy) - var(--R));
+      transform:translate(calc(var(--dx) * 1px),calc(var(--dy) * 1px)) scale(var(--s))}
+    .ab-disc svg{display:block;width:100%;height:100%;overflow:visible}
+    .ab-orbit{transform-box:fill-box;transform-origin:center;animation:ab-rot 48s linear infinite}
+    .ab-paused .ab-orbit{animation-play-state:paused}
+
+    .ab-lower{margin-top:clamp(1.2rem,3.6vh,2.6rem);display:flex;flex-direction:column;align-items:flex-start;gap:clamp(1rem,2.6vh,1.6rem)}
+    .ab-copy{margin:0;max-width:36ch;font:500 clamp(1rem,1.3vw,1.25rem)/1.5 "Inter",system-ui,sans-serif}
+
+    /* button: ink pill, label rolls up on hover, arrow slides */
+    .ab-cta{appearance:none;border:0;cursor:pointer;position:relative;overflow:hidden;display:inline-flex;align-items:center;gap:.9rem;
+      padding:.35rem .35rem .35rem 1.5rem;border-radius:999px;background:var(--ink);color:var(--lime);
+      font:600 .95rem/1 "Inter",system-ui,sans-serif;letter-spacing:.01em}
+    .ab-cta:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
+    .ab-cta-label{position:relative;display:block;height:1.1em;overflow:hidden}
+    .ab-cta-label span{display:block;height:1.1em;line-height:1.1;transition:transform .55s cubic-bezier(.16,1,.3,1)}
+    .ab-cta:hover .ab-cta-label span,.ab-cta:focus-visible .ab-cta-label span{transform:translateY(-100%)}
+    .ab-cta-icon{position:relative;overflow:hidden;width:2.6rem;height:2.6rem;border-radius:50%;background:var(--lime);color:var(--ink);display:grid;place-items:center;flex:none}
+    .ab-cta-icon svg{grid-area:1/1;width:1rem;height:1rem;transition:transform .55s cubic-bezier(.16,1,.3,1)}
+    .ab-cta-icon svg + svg{transform:translateX(-220%)}
+    .ab-cta:hover .ab-cta-icon svg:first-child,.ab-cta:focus-visible .ab-cta-icon svg:first-child{transform:translateX(220%)}
+    .ab-cta:hover .ab-cta-icon svg + svg,.ab-cta:focus-visible .ab-cta-icon svg + svg{transform:translateX(0)}
+
+    /* principles ledger */
+    .ab-bottom{flex:none;display:grid;grid-template-columns:repeat(3,1fr);border-top:1.5px solid var(--ink);
+      margin:0 calc(clamp(1.1rem,3vw,3rem) * -1)}
+    .ab-pr{position:relative;overflow:hidden;cursor:default;padding:clamp(.9rem,2.2vh,1.4rem) clamp(1.1rem,3vw,3rem);
+      transition:color .4s cubic-bezier(.16,1,.3,1)}
+    .ab-pr + .ab-pr{border-left:1.5px solid var(--ink)}
+    .ab-pr::before{content:"";position:absolute;inset:0;background:var(--ink);transform:scaleY(0);transform-origin:bottom;
+      transition:transform .5s cubic-bezier(.16,1,.3,1)}
+    .ab-pr:hover::before{transform:scaleY(1)}
+    .ab-pr:hover{color:var(--lime)}
+    .ab-pr > *{position:relative}
+    .ab-pr-t{font:400 clamp(1rem,1.4vw,1.4rem)/1 "Anton",sans-serif;letter-spacing:.04em}
+    .ab-pr-d{font:500 .8rem/1.3 "Inter",system-ui,sans-serif;margin-top:.4rem;opacity:.8}
+
+    @keyframes ab-rot{to{transform:rotate(360deg)}}
+
+    @media (max-width:820px){
+      .ab-h{font-size:clamp(2.6rem,13vw,5rem)}
+      .ab-hwrap{--R:36vw;--cx:78%}
+      .ab-bottom{grid-template-columns:1fr}
+      .ab-pr + .ab-pr{border-left:0;border-top:1.5px solid var(--ink)}
+      .ab-pr-d{display:none}
+    }
+    .ab-static .ab-orbit{animation:none}
+    @media (prefers-reduced-motion:reduce){.ab-cta-label span,.ab-cta-icon svg,.ab-pr,.ab-pr::before{transition:none}}
+  `;
 
   return (
-    <div className="relative z-10 w-full max-w-7xl mx-auto px-6 md:px-14 lg:px-20 py-24 md:py-28 flex flex-col justify-center min-h-screen">
-      <div className="max-w-3xl ml-0 md:ml-12 lg:ml-20">
-        {/* Glassmorphic Badge / Overline */}
-        <div
-          style={{
-            fontFamily: '"Inter", system-ui, sans-serif',
-            color: badgeTextColor,
-            background: badgeBg,
-            border: `1px solid ${badgeBorder}`,
-            backdropFilter: "blur(10px)",
-            WebkitBackdropFilter: "blur(10px)",
-            padding: "6px 14px",
-            borderRadius: "9999px",
-            display: "inline-flex",
-            alignItems: "center",
-            gap: "8px",
-            marginBottom: "1.25rem",
-            width: "fit-content",
-          }}
-        >
-          <span
-            style={{
-              width: "6px",
-              height: "6px",
-              borderRadius: "50%",
-              backgroundColor: inverted ? "#D2FF00" : "#0B0B0C",
-              display: "inline-block",
-            }}
-          />
-          <span
-            style={{
-              fontSize: "12px",
-              fontWeight: 600,
-              letterSpacing: "0.22em",
-              textTransform: "uppercase",
-              color: badgeTextColor,
-            }}
-          >
-            ABOUT ALTIMA
-          </span>
+    <section ref={sectionRef} id="about" data-nav-theme="lime" className="ab-root">
+      <style>{css}</style>
+
+      <div className="ab-inner">
+        <span className="ab-rule" aria-hidden="true" />
+        <div className="ab-top">
+          <span className="ab-meta">About Altima</span>
+          <span className="ab-meta">Software studio, 2025</span>
         </div>
 
-        {magnetic ? (
-          <MagneticHeadline inverted={inverted} />
-        ) : (
-          <div style={{ color: textColor }}>
-            <HeadlineContent inverted={inverted} />
+        <div className="ab-main">
+          <div className="ab-hwrap">
+            <div className="ab-disc" aria-hidden="true">
+              <svg viewBox="0 0 200 200">
+                <circle cx="100" cy="100" r="100" fill={COBALT} />
+                <circle cx="100" cy="100" r="76" fill="none" stroke={LIME} strokeOpacity=".3" strokeWidth=".7" />
+                <circle cx="100" cy="100" r="52" fill="none" stroke={LIME} strokeOpacity=".3" strokeWidth=".7" />
+                <circle cx="100" cy="100" r="22" fill="none" stroke={LIME} strokeWidth="9" />
+                <g className="ab-orbit">
+                  <circle cx="100" cy="24" r="3.2" fill={LIME} />
+                </g>
+              </svg>
+            </div>
+            <Headline />
+            <Headline clone />
           </div>
-        )}
 
-        <p
-          style={{
-            fontFamily: '"Inter", system-ui, sans-serif',
-            color: bodyColor,
-            fontWeight: 500,
-          }}
-          className="mt-6 md:mt-8 text-base sm:text-lg md:text-xl font-normal max-w-xl leading-relaxed"
-        >
-          We partner with ambitious early-stage founders to design, engineer, and
-          ship bold digital products that define their categories.
-        </p>
-      </div>
-    </div>
-  );
-}
+          <div className="ab-lower">
+            <p className="ab-copy">
+              We partner with ambitious early-stage founders to design, engineer, and ship bold digital products that define their categories.
+            </p>
+            <button type="button" className="ab-cta" onClick={onCtaClick}>
+              <span className="ab-cta-label">
+                <span>{ctaLabel}</span>
+                <span aria-hidden="true">{ctaLabel}</span>
+              </span>
+              <span className="ab-cta-icon" aria-hidden="true">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M3 8h10M9 4l4 4-4 4" /></svg>
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M3 8h10M9 4l4 4-4 4" /></svg>
+              </span>
+            </button>
+          </div>
 
-/* ═══════════════════════════════════════════════════════════════
-   MAIN ABOUT COMPONENT
-   ═══════════════════════════════════════════════════════════════ */
-export default function About() {
-  const brushContainerRef = useRef<HTMLDivElement>(null);
-  const invertedLayerRef = useRef<HTMLDivElement>(null);
-
-  useBrushMask(brushContainerRef, invertedLayerRef);
-
-  return (
-    <section
-      id="about"
-      data-nav-theme="lime"
-      className="relative min-h-screen w-full select-none overflow-hidden"
-      style={{ backgroundColor: "#D2FF00", color: "#0B0B0C" }}
-    >
-      {/* ── Inline SVG gooey filter (reference) ── */}
-      <svg
-        aria-hidden="true"
-        style={{ position: "absolute", width: 0, height: 0, pointerEvents: "none" }}
-      >
-        <defs>
-          <filter id="goo">
-            <feGaussianBlur in="SourceGraphic" stdDeviation="15" result="blur" />
-            <feColorMatrix
-              in="blur"
-              mode="matrix"
-              values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 22 -7"
-              result="goo"
-            />
-            <feComposite in="SourceGraphic" in2="goo" operator="atop" />
-          </filter>
-        </defs>
-      </svg>
-
-      {/* ═════════════════════════════════════════════════════
-          DUAL-LAYER BRUSH REVEAL SYSTEM
-          ═════════════════════════════════════════════════════ */}
-      <div
-        ref={brushContainerRef}
-        className="relative min-h-screen w-full"
-        style={{ zIndex: 5, cursor: "crosshair" }}
-      >
-        {/* ── BASE LAYER: Yellow + Black text (with magnetic headline) ── */}
-        <div className="absolute inset-0" style={{ zIndex: 1 }}>
-          <AboutContent inverted={false} magnetic={true} />
         </div>
 
-        {/* ── INVERTED LAYER: Pure black + White text — masked ── */}
-        <div
-          ref={invertedLayerRef}
-          className="absolute inset-0"
-          style={{
-            zIndex: 2,
-            backgroundColor: "#000000",
-            opacity: 0,
-            WebkitMaskSize: "100% 100%",
-            maskSize: "100% 100%",
-            WebkitMaskRepeat: "no-repeat",
-            maskRepeat: "no-repeat",
-            WebkitMaskPosition: "center",
-            maskPosition: "center",
-            pointerEvents: "none",
-            willChange: "mask-image, -webkit-mask-image, opacity",
-          }}
-        >
-          <AboutContent inverted={true} magnetic={false} />
+        <div className="ab-bottom">
+          {PRINCIPLES.map((p) => (
+            <div key={p.t} className="ab-pr">
+              <div className="ab-pr-t">{p.t}</div>
+              <div className="ab-pr-d">{p.d}</div>
+            </div>
+          ))}
         </div>
       </div>
-
-      {/* ═════════════════════════════════════════════════════
-          FLOATING 3D ASSETS — untouched
-          ═════════════════════════════════════════════════════ */}
-
-      {/* ── 1. Top-Left: ALTIMA CHIP ── */}
-      <motion.div
-        className="absolute pointer-events-none select-none"
-        style={{
-          top: "22%",
-          left: "clamp(1rem, 3.5vw, 5rem)",
-          width: "clamp(120px, 14vw, 210px)",
-          zIndex: 15,
-          filter:
-            "drop-shadow(0 25px 35px rgba(0, 0, 0, 0.45)) drop-shadow(0 10px 15px rgba(0, 0, 0, 0.3))",
-        }}
-        initial={{ opacity: 0, scale: 0.85, x: -20 }}
-        whileInView={{ opacity: 1, scale: 1, x: 0 }}
-        viewport={{ once: true }}
-        transition={{ duration: 0.9, ease: [0.16, 1, 0.3, 1] }}
-      >
-        <motion.div
-          animate={{ y: [-6, 6, -6], rotate: [-1, 1.5, -1] }}
-          transition={{ duration: 4, repeat: Infinity, ease: "easeInOut" }}
-        >
-          <img
-            src="/about-us-img/altima_chip.webp"
-            alt="Altima Chip"
-            width={210}
-            height={210}
-            loading="lazy"
-            decoding="async"
-            className="w-full h-auto object-contain"
-          />
-        </motion.div>
-      </motion.div>
-
-      {/* ── 2. Top-Right: GLASS MONITOR ── */}
-      <motion.div
-        className="absolute pointer-events-none select-none hidden sm:block"
-        style={{
-          top: "clamp(2rem, 5vh, 6rem)",
-          right: "clamp(2rem, 8vw, 13rem)",
-          width: "clamp(260px, 29vw, 440px)",
-          zIndex: 15,
-          filter:
-            "drop-shadow(0 30px 45px rgba(0, 0, 0, 0.38)) drop-shadow(0 12px 20px rgba(0, 0, 0, 0.25))",
-        }}
-        initial={{ opacity: 0, scale: 0.9, y: -30 }}
-        whileInView={{ opacity: 1, scale: 1, y: 0 }}
-        viewport={{ once: true }}
-        transition={{ duration: 1.0, delay: 0.15, ease: [0.16, 1, 0.3, 1] }}
-      >
-        <motion.div
-          animate={{ y: [6, -6, 6], rotate: [0.5, -1, 0.5] }}
-          transition={{ duration: 4.5, repeat: Infinity, ease: "easeInOut" }}
-        >
-          <img
-            src="/about-us-img/glass_monitor.webp"
-            alt="Glass Monitor"
-            width={440}
-            height={440}
-            loading="lazy"
-            decoding="async"
-            className="w-full h-auto object-contain"
-          />
-        </motion.div>
-      </motion.div>
-
-      {/* ── 3. Bottom-Right: GLASS TERMINAL ── */}
-      <motion.div
-        className="absolute pointer-events-none select-none hidden md:block"
-        style={{
-          bottom: "clamp(2rem, 7vh, 6rem)",
-          right: "clamp(2rem, 6vw, 9rem)",
-          width: "clamp(240px, 26vw, 400px)",
-          zIndex: 15,
-          filter:
-            "drop-shadow(0 25px 35px rgba(0, 0, 0, 0.35)) drop-shadow(0 8px 16px rgba(0, 0, 0, 0.25))",
-        }}
-        initial={{ opacity: 0, scale: 0.9, y: 30 }}
-        whileInView={{ opacity: 1, scale: 1, y: 0 }}
-        viewport={{ once: true }}
-        transition={{ duration: 1.0, delay: 0.25, ease: [0.16, 1, 0.3, 1] }}
-      >
-        <motion.div
-          animate={{ y: [-5, 5, -5], rotate: [-0.5, 0.5, -0.5] }}
-          transition={{ duration: 5, repeat: Infinity, ease: "easeInOut" }}
-          className="relative"
-        >
-          <img
-            src="/about-us-img/glass_terminal.webp"
-            alt="Glass Terminal"
-            width={400}
-            height={400}
-            loading="lazy"
-            decoding="async"
-            className="w-full h-auto object-contain"
-          />
-          <div
-            className="absolute -bottom-3 left-1/2 -translate-x-1/2 w-4/5 h-3 bg-black/25 blur-md rounded-full pointer-events-none"
-            aria-hidden="true"
-          />
-        </motion.div>
-      </motion.div>
     </section>
   );
 }
